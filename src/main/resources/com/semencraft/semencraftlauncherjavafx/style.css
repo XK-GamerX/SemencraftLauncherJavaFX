@@ -218,6 +218,21 @@
     -fx-padding: 4 4 4 16;
 }
 
+/* Saldo de sementokens junto al usuario */
+.token-hud {
+    -fx-background-color: rgba(255, 196, 64, 0.10);
+    -fx-border-color: rgba(255, 196, 64, 0.28);
+    -fx-border-radius: 999;
+    -fx-background-radius: 999;
+    -fx-padding: 4 12 4 7;
+}
+
+.token-hud-label {
+    -fx-text-fill: #ffd36b;
+    -fx-font-family: "Minecraft Ten";
+    -fx-font-size: 1.0em;
+}
+
 .user-block:hover {
     -fx-background-color: rgba(255, 255, 255, 0.05);
 }

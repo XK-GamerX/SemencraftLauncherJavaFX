@@ -38,6 +38,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 final class FabricMinecraftService {
+    /** Pase del juego que el launcher pide a la API antes de cada partida (ver SemencraftApi.requestGameTicket). */
+    static volatile String gameTicket = "";
+
 
     static final String TARGET_MINECRAFT_VERSION = "1.21.1";
     static final int REQUIRED_JAVA_MAJOR = 21;
@@ -324,6 +327,11 @@ final class FabricMinecraftService {
         report(progress, "Iniciando Minecraft (Fabric " + loaderVersion + ")...", 0.99, 1.0);
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.directory(gameDir.toFile());
+        // Pase del juego: el mod de Semencraft lo usa para saber que cuenta eres (sementokens y permisos).
+        String ticket = gameTicket;
+        if (ticket != null && !ticket.isBlank()) {
+            pb.environment().put("SEMENCRAFT_GAME_TICKET", ticket);
+        }
         pb.redirectErrorStream(true);
         pb.redirectOutput(launchLogPath.toFile());
         Process process = pb.start();

@@ -1,6 +1,7 @@
 package com.semencraft.semencraftlauncherjavafx;
 
 import javafx.animation.Animation;
+import javafx.animation.AnimationTimer;
 import javafx.animation.FadeTransition;
 import javafx.animation.Interpolator;
 import javafx.animation.KeyFrame;
@@ -125,6 +126,9 @@ public class LauncherController {
     @FXML private Button btnNavSettings;
     @FXML private StackPane currentUserAvatar;
     @FXML private Label lblUsername;
+    @FXML private HBox tokenHud;
+    @FXML private ImageView imgToken;
+    @FXML private Label lblTokens;
     @FXML private Button btnDiscord;
 
     @FXML private StackPane centerLayer;
@@ -1270,7 +1274,7 @@ public class LauncherController {
             return;
         }
         if (lblStatus != null) {
-            lblStatus.setText(launcherAccess ? "Listo para jugar" : "Sin acceso todavía: solo puedes cambiar tu skin");
+            lblStatus.setText(launcherAccess ? "Listo para jugar" : "El servidor aún no abre: por ahora solo juegan los playtesters");
         }
         pushDiscordPresence(DiscordRpcService.LauncherRpcState.IDLE, "En el menu principal");
     }
@@ -3027,6 +3031,7 @@ public class LauncherController {
                 });
                 return;
             }
+            FabricMinecraftService.gameTicket = SemencraftApi.requestGameTicket();
             try {
                 FabricMinecraftService service = new FabricMinecraftService();
                 FabricMinecraftService.LaunchResult result = service.installAndLaunch(
@@ -3595,9 +3600,11 @@ public class LauncherController {
             currentSkinModelView.setAnimated(false);
             currentSkinModelView = null;
         }
-        if (skinPreview != null && SkinModelView.isSupported()) {
+        // Sin skin propia se muestra el modelo 3D con la skin por defecto (antes caia en la vista plana vieja).
+        Image viewerSkin = skinPreview != null ? skinPreview : resolvePlaceholderSkinAsset();
+        if (viewerSkin != null && SkinModelView.isSupported()) {
             boolean slim = "slim".equalsIgnoreCase(SupabaseSkinService.normalizeModel(pendingSkinModel));
-            currentSkinModelView = new SkinModelView(skinPreview, slim, 300, 360, reducedMotion);
+            currentSkinModelView = new SkinModelView(viewerSkin, slim, 300, 360, reducedMotion);
             currentSkinModelView.setAnimated(viewMode == ViewMode.SKIN && !reducedMotion);
             fitSkinModelToViewport();
             return currentSkinModelView;
@@ -5307,6 +5314,52 @@ public class LauncherController {
         settingsStatusFade.play();
     }
 
+    // ---- Sementokens: son de la cuenta, el mod los guarda en la base de datos ----
+
+    private static final int TOKEN_FRAME_SIZE = 32;
+    private static final int TOKEN_FRAME_COUNT = 96;
+    private static final long TOKEN_FRAME_MS = 20L;
+    private AnimationTimer tokenSpinner;
+
+    /** Muestra el saldo junto al usuario, con la misma moneda animada que el mod. */
+    private void refreshTokenHud() {
+        if (tokenHud == null || lblTokens == null) {
+            return;
+        }
+        int balance = SemencraftApi.sementokens();
+        boolean show = loggedIn && balance >= 0;
+        tokenHud.setVisible(show);
+        tokenHud.setManaged(show);
+        if (!show) {
+            return;
+        }
+        lblTokens.setText(String.format(Locale.US, "%,d", balance).replace(',', '.'));
+        Tooltip.install(tokenHud, new Tooltip(balance + " Sementokens. Son de tu cuenta: los mismos en cualquier mundo o servidor."));
+        if (imgToken != null && imgToken.getImage() == null) {
+            Image sheet = loadAsset("sementoken_anim.png");
+            if (sheet != null) {
+                imgToken.setImage(sheet);
+                imgToken.setViewport(new Rectangle2D(0, 0, TOKEN_FRAME_SIZE, TOKEN_FRAME_SIZE));
+                imgToken.setSmooth(false);
+            }
+        }
+        if (tokenSpinner == null && imgToken != null && imgToken.getImage() != null) {
+            tokenSpinner = new AnimationTimer() {
+                private int lastFrame = -1;
+
+                @Override
+                public void handle(long now) {
+                    int frame = reducedMotion ? 0 : (int) ((System.currentTimeMillis() / TOKEN_FRAME_MS) % TOKEN_FRAME_COUNT);
+                    if (frame != lastFrame) {
+                        lastFrame = frame;
+                        imgToken.setViewport(new Rectangle2D(0, frame * TOKEN_FRAME_SIZE, TOKEN_FRAME_SIZE, TOKEN_FRAME_SIZE));
+                    }
+                }
+            };
+            tokenSpinner.start();
+        }
+    }
+
     // ---- Cuentas sin acceso: solo pueden cambiar su skin ----
 
     /** Si la cuenta tiene acceso al launcher. Sin acceso no se juega ni se usan ajustes ni equipos. */
@@ -5319,6 +5372,7 @@ public class LauncherController {
      * tanto solo se puede cambiar la skin.
      */
     private void applyLauncherAccess(String access, boolean announce) {
+        refreshTokenHud();
         boolean granted = access == null || access.isBlank() || "granted".equals(access);
         boolean changed = granted != launcherAccess;
         launcherAccess = granted;
@@ -5334,7 +5388,7 @@ public class LauncherController {
                 showView(ViewMode.SKIN, true);
             }
             if (lblStatus != null && !minecraftRunning && !launchInProgress) {
-                lblStatus.setText("Sin acceso todavía: solo puedes cambiar tu skin");
+                lblStatus.setText("El servidor aún no abre: por ahora solo juegan los playtesters");
             }
             if (announce && (changed || !accessNoticeShown)) {
                 accessNoticeShown = true;
@@ -5351,13 +5405,12 @@ public class LauncherController {
     }
 
     private void showAccessNotice() {
-        boolean revoked = "revoked".equals(SemencraftApi.accessStatus());
-        VBox card = buildOverlayCard(revoked ? "Tu acceso fue retirado" : "Todavía no tienes acceso", 480);
-        Label body = new Label(revoked
-                ? "Un admin te quitó el acceso al launcher. Mientras no te lo devuelva no puedes jugar, cambiar los ajustes "
-                + "ni usar los equipos; sí puedes cambiar tu skin. Si crees que es un error, habla con un admin en Discord."
-                : "Un admin te dará acceso al launcher. Mientras tanto no puedes jugar, cambiar los ajustes ni usar los equipos, "
-                + "pero sí puedes cambiar tu skin. El launcher se desbloquea solo en cuanto tengas acceso.");
+        VBox card = buildOverlayCard("Todavía no tienes acceso", 500);
+        Label body = new Label("Semencraft III todavía no está terminado y el servidor aún no abre. "
+                + "Por ahora solo los playtesters pueden jugar.\n\n"
+                + "Mientras tanto no puedes jugar, cambiar los ajustes ni usar los equipos, pero sí puedes preparar tu skin. "
+                + "Cuando abramos, un admin te dará acceso y el launcher se desbloqueará solo. Los avisos de la apertura "
+                + "salen en el Discord.");
         body.getStyleClass().add("modal-body");
         body.setWrapText(true);
         Button skin = new Button("Cambiar mi skin");
@@ -5406,6 +5459,10 @@ public class LauncherController {
     /** Cierra la sesion del launcher y vuelve a la pantalla de login con el motivo. */
     private void forceLogout(String message) {
         stopAccessWatch();
+        if (tokenHud != null) {
+            tokenHud.setVisible(false);
+            tokenHud.setManaged(false);
+        }
         SemencraftApi.setSessionToken("");
         LauncherStorage.forgetCredentials();
         loggedIn = false;

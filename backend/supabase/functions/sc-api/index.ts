@@ -24,6 +24,9 @@ const TEST_ACCOUNT_MINUTES = 20;
 const MAX_PROOF_BYTES = 6 * 1024 * 1024;
 const PROOF_BUCKET = "payment-proofs";
 const SAMPLE_PROOF_PATH = "samples/test-proof.png";
+const SKIN_BUCKET = "player-skins";
+const GAME_TICKET_HOURS = 24;
+const MAX_TOKEN_DELTA = 1_000_000;
 const USER_COLUMNS =
   "id, minecraft_username, minecraft_username_normalized, discord_username, team_id, role, access_status, banned, ban_reason, " +
   "banned_at, banned_until, is_test, expires_at, registered_via, admin_note, created_at, last_seen_at, presence_status";
@@ -101,6 +104,9 @@ const ACTIONS: Record<string, (ctx: Ctx) => Promise<Json>> = {
   discordLinkStatus,
   discordLinkFinish,
   uploadStorage,
+  gameTicket,
+  gameAuth,
+  tokensApply,
   adminOverview,
   adminListUsers,
   adminUser,
@@ -118,6 +124,8 @@ const ACTIONS: Record<string, (ctx: Ctx) => Promise<Json>> = {
   adminRemoveFromTeam,
   adminSetTeam,
   adminSetNote,
+  adminSetSkin,
+  adminClearSkin,
   adminDeleteUser,
   adminCreateTestUser,
   adminDeleteTestUsers,
@@ -397,6 +405,75 @@ async function createDiscordCode(username: string, member: DiscordMember, extra:
   return { verificationId: job.id, discordDisplayName: display, expiresAt };
 }
 
+// ---------- Pase del juego y sementokens ----------
+//
+// El launcher pide un pase antes de cada partida y se lo pasa a Minecraft. El mod se lo manda al
+// servidor (o al mundo de un jugador) y este lo usa para saber que cuenta es: sus sementokens, si es
+// admin y si tiene acceso. El pase no sirve para entrar a la cuenta ni cambiar nada de ella.
+
+async function gameTicket(ctx: Ctx): Promise<Json> {
+  const user = await requireUser(ctx);
+  const ticket = randomString(43, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
+  const { error } = await db.from("game_tickets").insert({
+    token_hash: await sha256Hex(ticket),
+    user_id: user.id,
+    expires_at: new Date(Date.now() + GAME_TICKET_HOURS * 3600_000).toISOString(),
+  });
+  if (error) throw error;
+  return { ticket, expiresInHours: GAME_TICKET_HOURS };
+}
+
+async function ticketUser(ctx: Ctx): Promise<User> {
+  const ticket = String(ctx.body.ticket ?? "");
+  if (ticket.length < 20) throw new Fail("Pase del juego invalido.", "bad_ticket", 401);
+  const { data } = await db.from("game_tickets").select("user_id, expires_at").eq("token_hash", await sha256Hex(ticket)).maybeSingle();
+  if (!data || new Date(data.expires_at) < new Date()) throw new Fail("El pase del juego vencio. Abre Minecraft desde el launcher.", "bad_ticket", 401);
+  const user = await userById(data.user_id);
+  if (!user) throw new Fail("La cuenta ya no existe.", "bad_ticket", 401);
+  return user;
+}
+
+/**
+ * Quien es el jugador. Si su cuenta todavia no tiene sementokens guardados y el mundo trae un saldo
+ * local (de antes de que fueran de la cuenta), ese saldo pasa a la cuenta una sola vez.
+ */
+async function gameAuth(ctx: Ctx): Promise<Json> {
+  const user = await ticketUser(ctx);
+  const { data: row } = await db.from("sementokens").select("balance").eq("user_id", user.id).maybeSingle();
+  let balance = row?.balance ?? 0;
+  let imported = false;
+  if (!row) {
+    const local = Math.max(0, Math.min(10_000_000, Math.floor(Number(ctx.body.localBalance ?? 0)) || 0));
+    balance = (await db.rpc("sc_tokens_apply", { p_user: user.id, p_delta: local, p_reason: "import", p_source: cleanText(ctx.body.source, 120) })).data ?? local;
+    imported = local > 0;
+  }
+  const banned = user.banned && (!user.banned_until || new Date(user.banned_until) > new Date());
+  return {
+    username: user.minecraft_username,
+    role: user.role,
+    access: user.access_status,
+    banned,
+    banReason: banned ? user.ban_reason : null,
+    sementokens: balance,
+    imported,
+  };
+}
+
+/** Suma o resta sementokens a la cuenta del pase. Queda registrado con el motivo y el mundo. */
+async function tokensApply(ctx: Ctx): Promise<Json> {
+  const user = await ticketUser(ctx);
+  const delta = Math.trunc(Number(ctx.body.delta ?? 0));
+  if (!Number.isFinite(delta) || Math.abs(delta) > MAX_TOKEN_DELTA) throw new Fail("Cantidad invalida.");
+  const { data, error } = await db.rpc("sc_tokens_apply", {
+    p_user: user.id,
+    p_delta: delta,
+    p_reason: cleanText(ctx.body.reason, 120),
+    p_source: cleanText(ctx.body.source, 120),
+  });
+  if (error) throw error;
+  return { sementokens: data };
+}
+
 // ---------- Archivos del launcher (skins e iconos de equipo) ----------
 
 async function uploadStorage(ctx: Ctx): Promise<Json> {
@@ -475,11 +552,12 @@ async function adminListUsers(ctx: Ctx): Promise<Json> {
 async function adminUser(ctx: Ctx): Promise<Json> {
   await requireAdmin(ctx);
   const target = await requireTarget(ctx);
-  const [{ data: payments }, { count: sessions }, { data: audit }, teams] = await Promise.all([
+  const [{ data: payments }, { count: sessions }, { data: audit }, teams, { data: tokens }] = await Promise.all([
     db.from("payments").select("*").eq("user_id", target.id).order("created_at", { ascending: false }),
     db.from("app_sessions").select("token_hash", { count: "exact", head: true }).eq("user_id", target.id).gt("expires_at", new Date().toISOString()),
     db.from("admin_audit").select("admin_name, action, details, created_at").eq("target_user_id", target.id).order("created_at", { ascending: false }).limit(30),
     activeTeams(),
+    db.from("sementokens").select("balance").eq("user_id", target.id).maybeSingle(),
   ]);
   const current = target.team_id ? teams.find((t) => t.id === target.team_id) : null;
   const team = current ? { ...current, team_name: current.name, founder: current.founderId === target.id } : null;
@@ -487,6 +565,7 @@ async function adminUser(ctx: Ctx): Promise<Json> {
     user: publicUser(target),
     team,
     teams,
+    sementokens: tokens?.balance ?? 0,
     sessions: sessions ?? 0,
     payments: await withProofUrls(payments ?? []),
     audit: audit ?? [],
@@ -517,7 +596,6 @@ async function adminReviewPayment(ctx: Ctx): Promise<Json> {
     reviewed_at: new Date().toISOString(),
     review_note: note || null,
   }).eq("id", id);
-  if (approve && target) await db.from("app_users").update({ access_status: "granted" }).eq("id", target.id);
   await audit(admin, approve ? "payment_approved" : "payment_rejected", target, { paymentId: id, amount: payment.amount_soles, note });
   return {};
 }
@@ -546,7 +624,6 @@ async function adminMarkPaid(ctx: Ctx): Promise<Json> {
       admin_notified_at: now,
     });
   }
-  await db.from("app_users").update({ access_status: "granted" }).eq("id", target.id);
   await audit(admin, "marked_paid", target, { amount, note });
   return {};
 }
@@ -712,6 +789,50 @@ async function activeTeams(): Promise<{ id: string; name: string; color: string;
   }));
 }
 
+/** Cambia la skin de una cuenta (misma ficha meta.json que guarda el launcher). */
+async function adminSetSkin(ctx: Ctx): Promise<Json> {
+  const admin = await requireAdmin(ctx);
+  const target = await requireTarget(ctx);
+  const bytes = base64ToBytes(String(ctx.body.image ?? "").replace(/^data:[^,]*,/, ""));
+  if (bytes.length === 0 || bytes.length > 1024 * 1024) throw new Fail("La skin tiene que ser un PNG de menos de 1 MB.");
+  if (!(bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)) throw new Fail("La skin tiene que ser un PNG.");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  if (width !== 64 || (height !== 64 && height !== 32)) throw new Fail("La skin tiene que medir 64x64 o 64x32.");
+  const model = ctx.body.model === "slim" ? "slim" : "wide";
+  const name = target.minecraft_username_normalized;
+  const skinPath = `${name}/skin.png`;
+  const up = await db.storage.from(SKIN_BUCKET).upload(skinPath, bytes, { contentType: "image/png", upsert: true });
+  if (up.error) throw up.error;
+  const digest = await crypto.subtle.digest("SHA-1", bytes);
+  const meta = {
+    schemaVersion: 1,
+    minecraftUsername: target.minecraft_username,
+    normalizedMinecraftUsername: name,
+    model,
+    updatedAt: new Date().toISOString(),
+    contentSha1: [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join(""),
+    legacySkin: height === 32,
+    skinPath,
+    textureUrl: `${SUPABASE_URL}/storage/v1/object/public/${SKIN_BUCKET}/${skinPath}`,
+  };
+  const upMeta = await db.storage.from(SKIN_BUCKET).upload(`${name}/meta.json`, new TextEncoder().encode(JSON.stringify(meta)), { contentType: "application/json", upsert: true });
+  if (upMeta.error) throw upMeta.error;
+  await audit(admin, "skin_changed", target, { model });
+  return { model };
+}
+
+/** Quita la skin propia: la cuenta vuelve a la skin por defecto. */
+async function adminClearSkin(ctx: Ctx): Promise<Json> {
+  const admin = await requireAdmin(ctx);
+  const target = await requireTarget(ctx);
+  const name = target.minecraft_username_normalized;
+  await db.storage.from(SKIN_BUCKET).remove([`${name}/skin.png`, `${name}/meta.json`]);
+  await audit(admin, "skin_cleared", target, {});
+  return {};
+}
+
 async function adminSetNote(ctx: Ctx): Promise<Json> {
   const admin = await requireAdmin(ctx);
   const target = await requireTarget(ctx);
@@ -863,10 +984,13 @@ function accessFail(user: User): Fail {
 }
 
 async function profile(user: User): Promise<Json> {
-  const { data: payments } = await db.from("payments")
-    .select("id, amount_soles, status, method, review_note, created_at, reviewed_at")
-    .eq("user_id", user.id).order("created_at", { ascending: false }).limit(10);
-  return { ...publicUser(user), payments: payments ?? [], price: currentPrice() };
+  const [{ data: payments }, { data: tokens }] = await Promise.all([
+    db.from("payments")
+      .select("id, amount_soles, status, method, review_note, created_at, reviewed_at")
+      .eq("user_id", user.id).order("created_at", { ascending: false }).limit(10),
+    db.from("sementokens").select("balance").eq("user_id", user.id).maybeSingle(),
+  ]);
+  return { ...publicUser(user), payments: payments ?? [], price: currentPrice(), sementokens: tokens?.balance ?? 0 };
 }
 
 function publicUser(u: User): Json {

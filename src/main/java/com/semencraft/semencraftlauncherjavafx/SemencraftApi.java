@@ -25,6 +25,7 @@ final class SemencraftApi {
     private static volatile String sessionToken = "";
     /** Acceso de la cuenta al launcher (granted, pending o revoked) segun la ultima respuesta del servidor. */
     private static volatile String accessStatus = "granted";
+    private static volatile int sementokens = -1;
 
     private SemencraftApi() {
     }
@@ -57,14 +58,36 @@ final class SemencraftApi {
         return "granted".equals(accessStatus);
     }
 
-    /** Guarda el acceso que trae el perfil de una respuesta (login o me). */
+    /** Guarda el acceso y los sementokens que trae el perfil de una respuesta (login o me). */
     static void rememberAccess(JsonObject body) {
         if (body != null && body.has("profile") && body.get("profile").isJsonObject()) {
-            String access = string(body.getAsJsonObject("profile"), "access");
+            JsonObject profile = body.getAsJsonObject("profile");
+            String access = string(profile, "access");
             if (!access.isBlank()) {
                 accessStatus = access;
             }
+            String tokens = string(profile, "sementokens");
+            if (!tokens.isBlank()) {
+                try {
+                    sementokens = Integer.parseInt(tokens);
+                } catch (NumberFormatException ignored) {
+                }
+            }
         }
+    }
+
+    /** Sementokens de la cuenta (son de la cuenta, no de un mundo). -1 si todavia no se saben. */
+    static int sementokens() {
+        return sementokens;
+    }
+
+    /**
+     * Pide un pase para la partida. Minecraft lo recibe y el mod lo usa para identificar la cuenta;
+     * con el no se puede cambiar la contrasena ni nada de la cuenta. Vacio si no se pudo pedir.
+     */
+    static String requestGameTicket() {
+        Result result = call("gameTicket", new JsonObject());
+        return result.ok() ? string(result.body(), "ticket") : "";
     }
 
     static boolean hasSession() {

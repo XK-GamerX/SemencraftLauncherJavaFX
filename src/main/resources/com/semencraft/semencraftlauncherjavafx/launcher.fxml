@@ -80,6 +80,10 @@
                     <VBox styleClass="content-column" maxWidth="Infinity" maxHeight="Infinity" minWidth="0" minHeight="0">
                         <HBox styleClass="top-bar" alignment="CENTER_LEFT" spacing="20">
                             <Region HBox.hgrow="ALWAYS"/>
+                            <HBox fx:id="tokenHud" styleClass="token-hud" alignment="CENTER" spacing="6" visible="false" managed="false">
+                                <ImageView fx:id="imgToken" fitWidth="22" fitHeight="22" preserveRatio="true"/>
+                                <Label fx:id="lblTokens" text="0" styleClass="token-hud-label"/>
+                            </HBox>
                             <HBox fx:id="userBlock" styleClass="user-block" alignment="CENTER_RIGHT" spacing="12">
                                 <VBox spacing="1" alignment="CENTER_RIGHT">
                                     <Label fx:id="lblUsername" text="--" styleClass="username-label"/>
