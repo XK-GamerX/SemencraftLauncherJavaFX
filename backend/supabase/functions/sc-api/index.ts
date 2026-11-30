@@ -126,6 +126,7 @@ const ACTIONS: Record<string, (ctx: Ctx) => Promise<Json>> = {
   adminSetNote,
   adminSetSkin,
   adminClearSkin,
+  adminSetTokens,
   adminDeleteUser,
   adminCreateTestUser,
   adminDeleteTestUsers,
@@ -821,6 +822,31 @@ async function adminSetSkin(ctx: Ctx): Promise<Json> {
   if (upMeta.error) throw upMeta.error;
   await audit(admin, "skin_changed", target, { model });
   return { model };
+}
+
+/**
+ * Suma, resta o fija los sementokens de una cuenta. Si el jugador esta conectado, el juego lo ve en
+ * menos de un minuto (el mod vuelve a leer el saldo de la cuenta).
+ */
+async function adminSetTokens(ctx: Ctx): Promise<Json> {
+  const admin = await requireAdmin(ctx);
+  const target = await requireTarget(ctx);
+  const mode = ctx.body.mode === "set" ? "set" : "add";
+  const amount = Math.trunc(Number(ctx.body.amount ?? 0));
+  if (!Number.isFinite(amount) || Math.abs(amount) > 100_000_000 || (mode === "set" && amount < 0)) throw new Fail("Cantidad invalida.");
+  const { data: row } = await db.from("sementokens").select("balance").eq("user_id", target.id).maybeSingle();
+  const before = row?.balance ?? 0;
+  const delta = mode === "set" ? amount - before : amount;
+  const note = cleanText(ctx.body.note, 120);
+  const { data, error } = await db.rpc("sc_tokens_apply", {
+    p_user: target.id,
+    p_delta: delta,
+    p_reason: `admin ${admin.minecraft_username}${note ? ": " + note : ""}`,
+    p_source: "panel",
+  });
+  if (error) throw error;
+  await audit(admin, "tokens_changed", target, { before, after: data, note });
+  return { sementokens: data, before };
 }
 
 /** Quita la skin propia: la cuenta vuelve a la skin por defecto. */
