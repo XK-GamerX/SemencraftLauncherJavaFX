@@ -40,6 +40,8 @@ import java.util.zip.ZipInputStream;
 final class FabricMinecraftService {
     /** Pase del juego que el launcher pide a la API antes de cada partida (ver SemencraftApi.requestGameTicket). */
     static volatile String gameTicket = "";
+    /** Si la cuenta es admin en la web: FancyMenu deja editar los menus (modpack_mode en false). */
+    static volatile boolean webAdmin = false;
 
 
     static final String TARGET_MINECRAFT_VERSION = "1.21.1";
@@ -134,6 +136,7 @@ final class FabricMinecraftService {
         }
         report(progress, syncStatus + "...", 0.05, 1.0);
 
+        applyFancyMenuModpackMode(gameDir, webAdmin);
         SupabaseSkinService.writeRuntimeConfig(gameDir, username);
         report(progress, "Skin Manager listo...", 0.06, 1.0);
 
@@ -1451,6 +1454,27 @@ final class FabricMinecraftService {
             return Long.parseLong(raw, 8);
         } catch (NumberFormatException ex) {
             return 0L;
+        }
+    }
+
+    /**
+     * FancyMenu en "modo modpack" esconde el editor de menus. Los jugadores lo tienen encendido y los
+     * admins de la web apagado, para que puedan editar los menus. Se aplica en cada partida.
+     */
+    static void applyFancyMenuModpackMode(Path gameDir, boolean admin) {
+        Path options = gameDir.resolve("config").resolve("fancymenu").resolve("options.txt");
+        if (!Files.isRegularFile(options)) {
+            return;
+        }
+        try {
+            String text = Files.readString(options, StandardCharsets.UTF_8);
+            String wanted = "B:modpack_mode = '" + (admin ? "false" : "true") + "';";
+            String updated = text.replaceAll("B:modpack_mode = '(?:true|false)';", Matcher.quoteReplacement(wanted));
+            if (!updated.equals(text)) {
+                Files.writeString(options, updated, StandardCharsets.UTF_8);
+            }
+        } catch (Exception ignored) {
+            // Si no se puede, FancyMenu queda como venga en el modpack.
         }
     }
 

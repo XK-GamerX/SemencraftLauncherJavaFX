@@ -26,6 +26,7 @@ final class SemencraftApi {
     /** Acceso de la cuenta al launcher (granted, pending o revoked) segun la ultima respuesta del servidor. */
     private static volatile String accessStatus = "granted";
     private static volatile int sementokens = -1;
+    private static volatile String accountRole = "player";
 
     private SemencraftApi() {
     }
@@ -66,6 +67,10 @@ final class SemencraftApi {
             if (!access.isBlank()) {
                 accessStatus = access;
             }
+            String role = string(profile, "role");
+            if (!role.isBlank()) {
+                accountRole = role;
+            }
             String tokens = string(profile, "sementokens");
             if (!tokens.isBlank()) {
                 try {
@@ -74,6 +79,10 @@ final class SemencraftApi {
                 }
             }
         }
+    }
+
+    static boolean isAdmin() {
+        return "admin".equals(accountRole);
     }
 
     /** Sementokens de la cuenta (son de la cuenta, no de un mundo). -1 si todavia no se saben. */

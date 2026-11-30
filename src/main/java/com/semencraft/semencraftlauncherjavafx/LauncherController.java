@@ -3032,6 +3032,7 @@ public class LauncherController {
                 return;
             }
             FabricMinecraftService.gameTicket = SemencraftApi.requestGameTicket();
+            FabricMinecraftService.webAdmin = SemencraftApi.isAdmin();
             try {
                 FabricMinecraftService service = new FabricMinecraftService();
                 FabricMinecraftService.LaunchResult result = service.installAndLaunch(
